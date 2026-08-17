@@ -18,6 +18,7 @@ Minecraft 1.12.2 Forge 独立服务端假人模组，不依赖 Carpet；客户�
 /player sneak <name> <true|false>
 /player gamemode <name> <survival|creative|adventure>
 /player pickup <name> <on|off|status>
+/player chunkload <on [radius]|off|status>
 /player drop <name> [amount|one|stack|all]
 /player give <name> <item> [amount] [metadata]
 /player inventory <name>
@@ -52,6 +53,7 @@ Minecraft 1.12.2 Forge 独立服务端假人模组，不依赖 Carpet；客户�
 - `sneak`：设置持久的潜行显示和交互状态。自动建造临时潜行后会恢复该设置。
 - `gamemode`：切换生存、创造或冒险模式。创造模式通过原版 `PlayerInteractionManager` 生效，可无限放置；假人没有客户端连接，因此仅保留服务端能力和交互规则。
 - `pickup`：开启后，每 5 tick 检查一次假人周围 2 格范围，每轮最多处理 16 个掉落物，并走原版拾取事件、所有者限制和背包容量逻辑。查询覆盖的任一区块未加载时整轮跳过。
+- `chunkload`：控制全局 Forge Chunk Ticket 开关。`on` 会让所有现有及以后生成的假人加载周围区块；可选半径为 0～3，省略时使用配置值。`off` 立即释放全部票据，`status` 显示假人、票据和区块总数。
 - `drop 5`：从主手准确丢出最多 5 个；`one` 丢一个，`stack` 丢当前整组，`all` 清空并丢出整个背包。
 - `give Alex minecraft:stone 64`：直接向假人背包加入物品；可选 metadata，背包容量不足时会报告实际加入和拒绝的数量。
 - `inventory Alex`：打开假人背包并自由取放物品。使用原版五行箱子界面，无需客户端安装模组；前 41 格依次映射假人的 36 格主背包、4 格盔甲和1格副手，最后4格是不可操作的界面占位格。仅拥有 `/player` 权限等级 2 的真实玩家可以打开。
@@ -86,6 +88,11 @@ Minecraft 1.12.2 Forge 独立服务端假人模组，不依赖 Carpet；客户�
 - 当前版本默认隐藏假人的 Tab 条目。首次生成和每次开始追踪时，会针对真实观察者发送 `ADD_PLAYER → SPAWN_PLAYER → 实体资料/装备 → REMOVE_PLAYER`，客户端取得 `GameProfile` 和皮肤后立即清理玩家列表条目。
 - Forge 的 `StartTracking` 事件发生在 Tracker 第一个生成包之后，因此模组会在事件中补发一次带临时玩家档案的生成包。这样玩家离开视距、切换维度或稍后登录后重新追踪假人时，假人和皮肤仍能正确显示，而不会为了可靠性长期占用 Tab。
 - 自动拾取是唯一新增的持续开关，仍复用 5-tick 调度器，不修改假人的空 `onUpdate/onEntityUpdate`。执行 `/player pickup <name> off`、移除假人或停止服务器都会立即清除该行为。
+- 全局区块加载默认关闭，配置位于 `config/staticplayer.cfg` 的 `chunk_loading` 分类；`enabled=false`，默认 `radius=3`（7×7、每个假人49区块）。命令修改会立即写回配置，重启后继续采用该全局设置。
+- 区块加载没有 tick 扫描。开启/关闭、生成、传送、移除和停服时才管理票据；假人通过 `tp` 移动到另一个已加载位置后，旧票据会释放并在新范围重新申请。移除假人、卸载维度或停止服务器都会释放票据。
+- Forge 常见的单票据区块深度可能小于49；模组会把一个假人的7×7范围自动拆分到多个票据。总票据数仍受 `forgeChunkLoading.cfg` 限制；申请不足时会回滚该假人的全部新票据并明确报告，不会静默只加载部分范围。
+- 强制加载意味着范围内的实体、方块实体、红石和其他世界逻辑会在没有真人时继续运行，可能显著影响 TPS。命令执行时会在聊天和控制台警告；普通挂机建议使用 `radius=0`，确实需要跨区块结构时再提高范围。
+- 当前假人和自动化任务不跨重启恢复；启动时若 Forge 提供上次异常关闭遗留的票据，本模组会主动释放，避免出现没有假人所有者的幽灵常加载区块。
 - 数据持久化和附身模式没有实现。前者需要不强制加载区块的延迟恢复状态机以及模组物品 NBT 迁移；后者需要持续转发输入、移动和视角网络状态，两者都不适合在未破坏零 Tick 底线前贸然加入。
 
 ## 性能和安全

@@ -31,15 +31,18 @@ import net.minecraft.world.GameType;
 public final class PlayerCommand extends CommandBase {
 
     private static final String USAGE =
-        "/player <spawn|remove|list|attack|break|place|use|slot|offhand|sneak|gamemode|pickup|drop|give|inventory|tp|look|skin|mine|build|task> ...";
+        "/player <spawn|remove|list|attack|break|place|use|slot|offhand|sneak|gamemode|pickup|chunkload|drop|give|inventory|tp|look|skin|mine|build|task> ...";
     private final StaticPlayerManager manager;
     private final SkinService skins;
     private final AutomationManager automation;
+    private final ChunkLoadingManager chunkLoading;
 
-    public PlayerCommand(StaticPlayerManager manager, SkinService skins, AutomationManager automation) {
+    public PlayerCommand(StaticPlayerManager manager, SkinService skins, AutomationManager automation,
+        ChunkLoadingManager chunkLoading) {
         this.manager = manager;
         this.skins = skins;
         this.automation = automation;
+        this.chunkLoading = chunkLoading;
     }
 
     @Override
@@ -73,6 +76,7 @@ public final class PlayerCommand extends CommandBase {
         else if ("sneak".equals(action)) sneak(sender, args);
         else if ("gamemode".equals(action) || "gm".equals(action)) gameMode(sender, args);
         else if ("pickup".equals(action)) pickup(sender, args);
+        else if ("chunkload".equals(action) || "chunks".equals(action)) chunkLoad(sender, args);
         else if ("drop".equals(action)) drop(sender, args);
         else if ("give".equals(action)) give(sender, args);
         else if ("inventory".equals(action) || "inv".equals(action)) inventory(sender, args);
@@ -97,18 +101,26 @@ public final class PlayerCommand extends CommandBase {
         float pitch = args.length == 7 ? (float) parseDouble(args[6], -90.0D, 90.0D) : 0.0F;
         WorldServer world = (WorldServer) sender.getEntityWorld();
         requireLoaded(world, new BlockPos(x, y, z));
+        StaticPlayer created;
         try {
-            StaticPlayer created = manager.spawn(server, world, args[1], x, y, z, yaw, pitch);
-            skins.applyAutomatic(server, created);
+            created = manager.spawn(server, world, args[1], x, y, z, yaw, pitch);
         } catch (IllegalArgumentException | IllegalStateException e) {
             throw new CommandException(e.getMessage());
         }
         reply(sender, "Spawned " + args[1]);
+        skins.applyAutomatic(server, created);
+        try {
+            String chunkMessage = chunkLoading.onPlayerSpawn(created);
+            if (chunkMessage != null) reply(sender, chunkMessage);
+        } catch (IllegalArgumentException e) {
+            reply(sender, "Warning: statue spawned but its global chunk ticket failed: " + e.getMessage());
+        }
     }
 
     private void remove(ICommandSender sender, String[] args) throws CommandException {
         requireLength(args, 2, "/player remove <name>");
         automation.cancel(args[1]);
+        chunkLoading.onPlayerRemoved(args[1]);
         if (!manager.remove(args[1])) throw new CommandException("Static player not found: " + args[1]);
         reply(sender, "Removed " + args[1]);
     }
@@ -298,6 +310,28 @@ public final class PlayerCommand extends CommandBase {
         }
     }
 
+    private void chunkLoad(ICommandSender sender, String[] args) throws CommandException {
+        if (args.length < 2 || args.length > 3)
+            throw new WrongUsageException("/player chunkload <on [radius]|off|status>");
+        String action = args[1].toLowerCase(Locale.ROOT);
+        try {
+            if ("on".equals(action)) {
+                int radius = args.length == 3 ? parseInt(args[2], 0, ChunkLoadingManager.MAX_RADIUS)
+                    : chunkLoading.getRadius();
+                reply(sender, "Warning: forced chunks keep entities, tile entities and redstone ticking even with no real players");
+                reply(sender, chunkLoading.setEnabled(true, radius));
+            } else if ("off".equals(action)) {
+                if (args.length != 2) throw new WrongUsageException("/player chunkload off");
+                reply(sender, chunkLoading.setEnabled(false, chunkLoading.getRadius()));
+            } else if ("status".equals(action)) {
+                if (args.length != 2) throw new WrongUsageException("/player chunkload status");
+                reply(sender, chunkLoading.status());
+            } else throw new CommandException("Expected on, off or status");
+        } catch (IllegalArgumentException e) {
+            throw new CommandException(e.getMessage());
+        }
+    }
+
     private void drop(ICommandSender sender, String[] args) throws CommandException {
         if (args.length != 2 && args.length != 3)
             throw new WrongUsageException("/player drop <name> [amount|one|stack|all]");
@@ -358,6 +392,7 @@ public final class PlayerCommand extends CommandBase {
         requireLoaded(player.getServerWorld(), new BlockPos(x, y, z));
         player.setLocationAndAngles(x, y, z, yaw, pitch);
         player.rotationYawHead = yaw;
+        chunkLoading.relocate(player);
         syncRotationAndPosition(player);
         reply(sender, "Teleported " + player.getName());
     }
@@ -506,8 +541,10 @@ public final class PlayerCommand extends CommandBase {
         BlockPos targetPos) {
         if (args.length == 1) return getListOfStringsMatchingLastWord(args,
             "spawn", "remove", "list", "attack", "break", "place", "use", "slot", "offhand", "sneak",
-            "gamemode", "pickup", "drop", "give", "inventory", "tp", "look", "skin", "mine", "build", "task");
-        if (args.length == 2 && !"spawn".equalsIgnoreCase(args[0]) && !"list".equalsIgnoreCase(args[0])) {
+            "gamemode", "pickup", "chunkload", "drop", "give", "inventory", "tp", "look", "skin", "mine",
+            "build", "task");
+        if (args.length == 2 && !"spawn".equalsIgnoreCase(args[0]) && !"list".equalsIgnoreCase(args[0])
+            && !"chunkload".equalsIgnoreCase(args[0])) {
             List<String> names = new ArrayList<>();
             for (StaticPlayer player : manager.all()) names.add(player.getName());
             return getListOfStringsMatchingLastWord(args, names);
@@ -526,6 +563,10 @@ public final class PlayerCommand extends CommandBase {
             return getListOfStringsMatchingLastWord(args, "true", "false");
         if (args.length == 3 && "gamemode".equalsIgnoreCase(args[0]))
             return getListOfStringsMatchingLastWord(args, "survival", "creative", "adventure");
+        if (args.length == 2 && "chunkload".equalsIgnoreCase(args[0]))
+            return getListOfStringsMatchingLastWord(args, "on", "off", "status");
+        if (args.length == 3 && "chunkload".equalsIgnoreCase(args[0]) && "on".equalsIgnoreCase(args[1]))
+            return getListOfStringsMatchingLastWord(args, "0", "1", "2", "3");
         return Collections.emptyList();
     }
 }
